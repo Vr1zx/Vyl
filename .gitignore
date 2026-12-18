@@ -1,0 +1,25 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS / misc
+.DS_Store
+Thumbs.db
+*.apk
+*.aab
+keystore.properties
+*.jks
+*.keystore
+
+# Python icon script output is committed under res/ and assets/ on purpose.
+__pycache__/
