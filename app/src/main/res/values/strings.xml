@@ -13,7 +13,7 @@
     <string name="nearby_count">%1$d nearby</string>
     <string name="scan_now">Scan again</string>
     <string name="scanning">Scanning…</string>
-    <string name="search_hint">Search by name</string>
+    <string name="search_hint">Search</string>
     <string name="no_one_title">No one nearby yet</string>
     <string name="no_one_body">Keep the app open. People using Vyl on this Wi-Fi will appear here automatically. No Wi-Fi? Use Wi-Fi Direct below.</string>
     <string name="wifi_direct_title">No Wi-Fi router?</string>
@@ -64,4 +64,51 @@
     <string name="call_failed">Could not reach %1$s</string>
     <string name="today">Today</string>
     <string name="yesterday">Yesterday</string>
+
+    <!-- Home -->
+    <string name="new_chat">New chat</string>
+    <string name="no_conversations_title">No messages yet</string>
+    <string name="no_conversations_body">Start a conversation with someone nearby.</string>
+    <string name="start_chat">Start a chat</string>
+    <string name="say_hello">Say hello</string>
+
+    <!-- People / contacts -->
+    <string name="contacts">Contacts</string>
+    <string name="search_people_hint">Search people</string>
+    <string name="add_by_number">Add by phone number</string>
+    <string name="add_contact">Add person</string>
+    <string name="contact_name">Name</string>
+    <string name="add">Add</string>
+    <string name="cancel">Cancel</string>
+    <string name="show_contacts">Show my contacts</string>
+    <string name="contacts_permission_body">Allow contacts access to pick people you already know. Nothing is uploaded.</string>
+    <string name="no_contacts">No contacts yet. Add someone by phone number.</string>
+    <string name="contact_offline_hint">Not nearby yet. Keep both phones on the same Wi-Fi.</string>
+    <string name="not_nearby">Not nearby</string>
+    <string name="on_vyl_nearby">On Vyl nearby</string>
+    <string name="direct_connection">Direct connection</string>
+    <string name="direct_connection_body">No Wi-Fi router? Link two phones directly with Wi-Fi Direct.</string>
+
+    <!-- Profile and phone number -->
+    <string name="phone_number">Phone number</string>
+    <string name="my_phone_number">My phone number</string>
+    <string name="phone_hint">Used only to match you with people in their contacts. It never leaves the phone.</string>
+    <string name="phone_missing">Add your number to be found by contacts</string>
+    <string name="not_set">Not set</string>
+
+    <!-- Appearance -->
+    <string name="theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+
+    <!-- Security -->
+    <string name="security">Security</string>
+    <string name="end_to_end_encrypted">End-to-end encrypted</string>
+    <string name="encryption_body">Messages, calls and voice are encrypted between the two phones. Nobody on the network in between can read them.</string>
+    <string name="my_fingerprint">My key fingerprint: %1$s</string>
+    <string name="reset_trusted">Reset trusted devices</string>
+    <string name="trusted_cleared">Trusted devices cleared</string>
+    <string name="security_key_changed">Blocked a device whose security key changed</string>
+    <string name="old_peer_plaintext">This person is on an older Vyl: messages are not encrypted</string>
 </resources>

@@ -47,6 +47,20 @@ class ProtocolTest {
     }
 
     @Test
+    fun phoneAdvertRoundTripAndTypeIsolation() {
+        val packet = WireMessage.phonePacket("dev-9", "salt123", "fullHash", "shortHash")
+        val parsed = WireMessage.parsePhone(packet)
+        assertNotNull(parsed)
+        assertEquals("dev-9", parsed!!.deviceId)
+        assertEquals("salt123", parsed.salt)
+        assertEquals("fullHash", parsed.fullHash)
+        assertEquals("shortHash", parsed.shortHash)
+        // Old-style discovery packets are never mistaken for phone adverts.
+        assertNull(WireMessage.parsePhone(WireMessage.discoveryPacket("d", "n", 1, 2)))
+        assertNull(WireMessage.parsePhone("VYL1|P|only|three"))
+    }
+
+    @Test
     fun updateTagParsing() {
         assertEquals(12, UpdateChecker.parseVersionCode("v12-1.4.0"))
         assertEquals(1, UpdateChecker.parseVersionCode("v1-1.0.0"))

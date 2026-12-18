@@ -30,6 +30,18 @@ data class ChatMessage(
     val status: MsgStatus,
 )
 
+/**
+ * A person the user can message. Device contacts and manually entered
+ * numbers share this shape; [deviceId] is filled in when a nearby Vyl
+ * device proves it owns the number.
+ */
+data class Contact(
+    val number: String,          // digits only, primary key
+    val name: String,
+    val deviceId: String? = null,
+    val source: String = "manual", // "device" | "manual"
+)
+
 sealed interface CallState {
     data object Idle : CallState
     data class Incoming(val peerId: String, val peerName: String, val callId: String) : CallState

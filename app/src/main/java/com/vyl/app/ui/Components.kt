@@ -1,33 +1,34 @@
 package com.vyl.app.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,80 +37,44 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-/** The Vyl mark: a gradient speech bubble with a bold V and voice dots. */
+/** The Vyl mark: a flat speech bubble with a check, drawn as vectors at any size. */
 @Composable
-fun VylLogoMark(modifier: Modifier = Modifier, size: Dp = 48.dp) {
+fun VylLogoMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    bubble: Color = MaterialTheme.colorScheme.onPrimary,
+) {
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val bubbleTop = h * 0.08f
-        val bubbleLeft = w * 0.06f
-        val bubbleW = w * 0.88f
-        val bubbleH = h * 0.66f
+        val left = w * 0.08f
+        val top = h * 0.10f
+        val bw = w * 0.84f
+        val bh = h * 0.64f
         drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(VylColors.Teal, VylColors.DeepTeal, VylColors.Violet),
-                start = Offset(0f, 0f),
-                end = Offset(w, h),
-            ),
-            topLeft = Offset(bubbleLeft, bubbleTop),
-            size = Size(bubbleW, bubbleH),
+            color = tint,
+            topLeft = Offset(left, top),
+            size = Size(bw, bh),
             cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
         )
-        // Bubble tail
         val tail = Path().apply {
-            moveTo(w * 0.26f, bubbleTop + bubbleH - 2f)
-            lineTo(w * 0.20f, h * 0.96f)
-            lineTo(w * 0.44f, bubbleTop + bubbleH - 2f)
+            moveTo(w * 0.30f, top + bh - 1f)
+            lineTo(w * 0.22f, h * 0.94f)
+            lineTo(w * 0.46f, top + bh - 1f)
             close()
         }
-        drawPath(tail, brush = Brush.linearGradient(listOf(VylColors.DeepTeal, VylColors.Violet)))
-        // V inside the bubble
-        val v = Path().apply {
-            moveTo(w * 0.27f, h * 0.28f)
-            lineTo(w * 0.50f, h * 0.56f)
-            lineTo(w * 0.73f, h * 0.28f)
+        drawPath(tail, color = tint)
+        val check = Path().apply {
+            moveTo(w * 0.28f, h * 0.40f)
+            lineTo(w * 0.44f, h * 0.55f)
+            lineTo(w * 0.72f, h * 0.28f)
         }
         drawPath(
-            path = v,
-            color = Color.White,
-            style = Stroke(width = w * 0.10f, cap = StrokeCap.Round),
+            path = check,
+            color = bubble,
+            style = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
-        // Voice dots row at the bottom right of the mark
-        listOf(0.58f, 0.70f, 0.82f).forEach { x ->
-            drawCircle(Color.White, radius = w * 0.035f, center = Offset(w * x, h * 0.88f))
-        }
-    }
-}
-
-/** Expanding radar rings used while scanning and during calls. */
-@Composable
-fun PulsingRings(
-    modifier: Modifier = Modifier,
-    diameter: Dp = 180.dp,
-    color: Color = VylColors.Teal,
-) {
-    val transition = rememberInfiniteTransition(label = "rings")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ringPhase",
-    )
-    Canvas(modifier = modifier.size(diameter)) {
-        val center = Offset(size.width / 2, size.height / 2)
-        listOf(0f, 0.33f, 0.66f).forEach { offset ->
-            val p = (phase + offset) % 1f
-            drawCircle(
-                color = color.copy(alpha = (1f - p) * 0.55f),
-                radius = size.minDimension / 2 * (0.35f + 0.62f * p),
-                center = center,
-                style = Stroke(width = 2.5f),
-            )
-        }
     }
 }
 
@@ -135,13 +100,13 @@ fun Avatar(
         Box(
             modifier = Modifier
                 .size(size)
-                .background(VylColors.avatarBrushFor(seed), CircleShape),
+                .background(VylColors.avatarColorFor(seed), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = initialsOf(name),
                 color = Color.White,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 fontSize = (size.value * 0.36f).sp,
             )
         }
@@ -150,13 +115,76 @@ fun Avatar(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(size * 0.30f)
+                    .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    .padding(2.dp)
                     .background(
-                        color = if (online) Color(0xFF22C55E) else Color(0xFF9AA3AB),
+                        color = if (online) VylColors.Online else VylColors.Offline,
                         shape = CircleShape,
-                    )
-                    .padding(1.dp),
+                    ),
             )
         }
+    }
+}
+
+@Composable
+fun EmptyState(
+    icon: ImageVector,
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier
+                .size(64.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon, contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (action != null) {
+            Spacer(Modifier.height(18.dp))
+            action()
+        }
+    }
+}
+
+@Composable
+fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text.uppercase(Locale.getDefault()),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+fun DayLabel(ts: Long) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+        Text(
+            text = formatDayLabel(ts),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

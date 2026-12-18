@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** Local persistence only. Nothing ever leaves the device except messages you send. */
-class Store(context: Context) : SQLiteOpenHelper(context, "vyl.db", null, 1) {
+class Store(context: Context) : SQLiteOpenHelper(context, "vyl.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -23,13 +23,23 @@ class Store(context: Context) : SQLiteOpenHelper(context, "vyl.db", null, 1) {
                 text TEXT NOT NULL, ts INTEGER NOT NULL, status TEXT NOT NULL)"""
         )
         db.execSQL("CREATE INDEX idx_messages_peer_ts ON messages(peer_id, ts)")
+        createContacts(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS messages")
-        db.execSQL("DROP TABLE IF EXISTS peers")
-        onCreate(db)
+        // Never drop chat history: migrate table by table.
+        if (oldVersion < 2) createContacts(db)
     }
+
+    private fun createContacts(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS contacts (
+                number TEXT PRIMARY KEY, name TEXT NOT NULL,
+                device_id TEXT, source TEXT NOT NULL DEFAULT 'manual')"""
+        )
+    }
+
+    // ------------------------------------------------------------------ peers
 
     fun loadPeers(): List<Peer> {
         val out = mutableListOf<Peer>()
@@ -62,6 +72,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "vyl.db", null, 1) {
         }
         writableDatabase.insertWithOnConflict("peers", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
+
+    // --------------------------------------------------------------- messages
 
     fun loadMessages(): Map<String, List<ChatMessage>> {
         val grouped = mutableMapOf<String, MutableList<ChatMessage>>()
@@ -102,4 +114,87 @@ class Store(context: Context) : SQLiteOpenHelper(context, "vyl.db", null, 1) {
 
     fun failedMessages(peerId: String): List<ChatMessage> =
         loadMessages()[peerId].orEmpty().filter { it.status == MsgStatus.FAILED || it.status == MsgStatus.SENDING }
+
+    // --------------------------------------------------------------- contacts
+
+    fun loadContacts(): List<Contact> {
+        val out = mutableListOf<Contact>()
+        readableDatabase.query("contacts", null, null, null, null, null, "name COLLATE NOCASE ASC")
+            .use { c ->
+                while (c.moveToNext()) {
+                    out += Contact(
+                        number = c.getString(0),
+                        name = c.getString(1),
+                        deviceId = if (c.isNull(2)) null else c.getString(2),
+                        source = c.getString(3),
+                    )
+                }
+            }
+        return out
+    }
+
+    fun upsertContact(contact: Contact) {
+        val v = ContentValues().apply {
+            put("number", contact.number)
+            put("name", contact.name)
+            put("device_id", contact.deviceId)
+            put("source", contact.source)
+        }
+        writableDatabase.insertWithOnConflict("contacts", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getContact(number: String): Contact? {
+        readableDatabase.query(
+            "contacts", null, "number = ?", arrayOf(number), null, null, null,
+        ).use { c ->
+            return if (c.moveToNext()) {
+                Contact(
+                    number = c.getString(0),
+                    name = c.getString(1),
+                    deviceId = if (c.isNull(2)) null else c.getString(2),
+                    source = c.getString(3),
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    /**
+     * Keeps an existing device link and manual entries when the address book
+     * re-syncs the same number. (No SQL UPSERT: API 26 ships SQLite 3.18.)
+     */
+    fun upsertDeviceContact(number: String, name: String) {
+        val existing = getContact(number)
+        when {
+            existing == null -> upsertContact(Contact(number, name, null, "device"))
+            existing.source == "device" && existing.name != name -> upsertContact(existing.copy(name = name))
+        }
+    }
+
+    fun deleteContact(number: String) {
+        writableDatabase.delete("contacts", "number = ?", arrayOf(number))
+    }
+
+    fun setContactDevice(number: String, deviceId: String?) {
+        val v = ContentValues().apply { put("device_id", deviceId) }
+        writableDatabase.update("contacts", v, "number = ?", arrayOf(number))
+    }
+
+    fun contactForDevice(deviceId: String): Contact? {
+        readableDatabase.query(
+            "contacts", null, "device_id = ?", arrayOf(deviceId), null, null, null,
+        ).use { c ->
+            return if (c.moveToNext()) {
+                Contact(
+                    number = c.getString(0),
+                    name = c.getString(1),
+                    deviceId = if (c.isNull(2)) null else c.getString(2),
+                    source = c.getString(3),
+                )
+            } else {
+                null
+            }
+        }
+    }
 }

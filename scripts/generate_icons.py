@@ -15,49 +15,33 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 SIZE = 1024
 
-TEAL = (0, 191, 166)
-DEEP = (7, 152, 184)
-VIOLET = (109, 93, 246)
+TEAL = (15, 118, 110)
 WHITE = (255, 255, 255)
 
 
-def lerp(a, b, t):
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
-
-
-def gradient(size):
-    img = Image.new("RGB", (size, size))
-    px = img.load()
-    for y in range(size):
-        for x in range(size):
-            t = (x + y) / (2 * size)
-            if t < 0.5:
-                px[x, y] = lerp(TEAL, DEEP, t * 2)
-            else:
-                px[x, y] = lerp(DEEP, VIOLET, (t - 0.5) * 2)
-    return img
-
-
 def draw_icon(size):
-    img = gradient(size).convert("RGBA")
+    img = Image.new("RGBA", (size, size), TEAL + (255,))
     d = ImageDraw.Draw(img)
     s = size
-    # Bubble
-    bubble = [s * 0.10, s * 0.12, s * 0.90, s * 0.72]
-    d.rounded_rectangle(bubble, radius=s * 0.20, fill=WHITE)
-    # Tail
-    d.polygon(
-        [(s * 0.24, s * 0.68), (s * 0.18, s * 0.92), (s * 0.44, s * 0.68)],
+
+    # Speech bubble
+    d.rounded_rectangle(
+        [s * 0.24, s * 0.26, s * 0.76, s * 0.60],
+        radius=s * 0.10,
         fill=WHITE,
     )
-    # V mark
-    width = max(4, int(s * 0.085))
-    d.line([(s * 0.30, s * 0.30), (s * 0.50, s * 0.56), (s * 0.70, s * 0.30)],
-           fill=DEEP, width=width, joint="curve")
-    # Voice dots
-    r = s * 0.032
-    for cx in (0.40, 0.50, 0.60):
-        d.ellipse([s * cx - r, s * 0.82 - r, s * cx + r, s * 0.82 + r], fill=WHITE)
+    # Tail
+    d.polygon(
+        [(s * 0.35, s * 0.57), (s * 0.29, s * 0.72), (s * 0.47, s * 0.60)],
+        fill=WHITE,
+    )
+    # Check mark
+    width = max(4, int(s * 0.065))
+    pts = [(s * 0.33, s * 0.42), (s * 0.45, s * 0.52), (s * 0.68, s * 0.32)]
+    d.line(pts, fill=TEAL, width=width, joint="curve")
+    r = width / 2
+    for x, y in (pts[0], pts[-1]):
+        d.ellipse([x - r, y - r, x + r, y + r], fill=TEAL)
     return img
 
 

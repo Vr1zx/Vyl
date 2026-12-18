@@ -8,98 +8,138 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vyl.app.R
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 object VylColors {
-    val Teal = Color(0xFF00BFA6)
-    val DeepTeal = Color(0xFF0798B8)
-    val Violet = Color(0xFF6D5DF6)
-    val Ink = Color(0xFF0B0D10)
-    val Paper = Color(0xFFFAFAF7)
+    /** One accent used for brand, outgoing bubbles and primary actions. */
+    val Accent = Color(0xFF0F766E)
+    val AccentDark = Color(0xFF6FDBC8)
+    val Online = Color(0xFF22A06B)
+    val Offline = Color(0xFF98A2A8)
+    val Danger = Color(0xFFC8403A)
+    val Success = Color(0xFF22A06B)
 
-    val BrandBrush: Brush
-        get() = Brush.linearGradient(listOf(Teal, DeepTeal, Violet))
-
-    val AvatarBrushes: List<Brush> = listOf(
-        Brush.linearGradient(listOf(Color(0xFF00BFA6), Color(0xFF0798B8))),
-        Brush.linearGradient(listOf(Color(0xFF6D5DF6), Color(0xFF9B5DE5))),
-        Brush.linearGradient(listOf(Color(0xFFF15BB5), Color(0xFF9B5DE5))),
-        Brush.linearGradient(listOf(Color(0xFFF4A950), Color(0xFFF15BB5))),
-        Brush.linearGradient(listOf(Color(0xFF00C2A8), Color(0xFF0E7C86))),
-        Brush.linearGradient(listOf(Color(0xFF5E60CE), Color(0xFF0798B8))),
+    /** Muted, even avatars: flat colour beats a rainbow gradient for a calm UI. */
+    val AvatarPalette = listOf(
+        Color(0xFF3D6B8C), Color(0xFF6B5B95), Color(0xFF8C5A3D),
+        Color(0xFF3D8C6B), Color(0xFF8C3D5A), Color(0xFF5A6B8C),
     )
 
-    fun avatarBrushFor(seed: String): Brush =
-        AvatarBrushes[(seed.hashCode() and Int.MAX_VALUE) % AvatarBrushes.size]
+    fun avatarColorFor(seed: String): Color =
+        AvatarPalette[(seed.hashCode() and Int.MAX_VALUE) % AvatarPalette.size]
 }
 
+val InterFamily = FontFamily(
+    Font(R.font.inter_400, FontWeight.Normal),
+    Font(R.font.inter_500, FontWeight.Medium),
+    Font(R.font.inter_600, FontWeight.SemiBold),
+    Font(R.font.inter_700, FontWeight.Bold),
+)
+
 private val LightScheme = lightColorScheme(
-    primary = Color(0xFF008074),
+    primary = VylColors.Accent,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD8F5EF),
-    onPrimaryContainer = Color(0xFF00332C),
-    secondary = Color(0xFF6558D3),
+    primaryContainer = Color(0xFFD3F1EC),
+    onPrimaryContainer = Color(0xFF04352F),
+    secondary = Color(0xFF516267),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE6E2FF),
-    onSecondaryContainer = Color(0xFF241B63),
-    background = VylColors.Paper,
-    onBackground = Color(0xFF14181D),
-    surface = Color.White,
-    onSurface = Color(0xFF14181D),
-    surfaceVariant = Color(0xFFEDF2EF),
-    onSurfaceVariant = Color(0xFF5B6670),
-    outline = Color(0xFFC9D2CC),
-    error = Color(0xFFD64541),
+    secondaryContainer = Color(0xFFE4E9EA),
+    onSecondaryContainer = Color(0xFF14181A),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF111618),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF111618),
+    surfaceVariant = Color(0xFFF3F5F5),
+    onSurfaceVariant = Color(0xFF5C696E),
+    outline = Color(0xFFE1E5E7),
+    outlineVariant = Color(0xFFEDF0F1),
+    error = Color(0xFFB3261E),
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B),
 )
 
 private val DarkScheme = darkColorScheme(
-    primary = Color(0xFF3DDCC4),
-    onPrimary = Color(0xFF00312A),
-    primaryContainer = Color(0xFF0B3D36),
-    onPrimaryContainer = Color(0xFFA7F3E6),
-    secondary = Color(0xFFB7AFFF),
-    onSecondary = Color(0xFF241B63),
-    secondaryContainer = Color(0xFF332C66),
-    onSecondaryContainer = Color(0xFFE4DFFF),
-    background = VylColors.Ink,
-    onBackground = Color(0xFFF2F4F3),
-    surface = Color(0xFF15181D),
-    onSurface = Color(0xFFF2F4F3),
-    surfaceVariant = Color(0xFF20252C),
-    onSurfaceVariant = Color(0xFFA7B0B8),
-    outline = Color(0xFF39414A),
-    error = Color(0xFFFF8A80),
+    primary = VylColors.AccentDark,
+    onPrimary = Color(0xFF00382F),
+    primaryContainer = Color(0xFF0C4A41),
+    onPrimaryContainer = Color(0xFFA9F2E4),
+    secondary = Color(0xFFB4C4C8),
+    onSecondary = Color(0xFF1E2A2D),
+    secondaryContainer = Color(0xFF2A3639),
+    onSecondaryContainer = Color(0xFFE1E9EA),
+    background = Color(0xFF0C0F10),
+    onBackground = Color(0xFFE9EDEE),
+    surface = Color(0xFF121617),
+    onSurface = Color(0xFFE9EDEE),
+    surfaceVariant = Color(0xFF1B2123),
+    onSurfaceVariant = Color(0xFF9AA6AB),
+    outline = Color(0xFF2A3235),
+    outlineVariant = Color(0xFF1F2628),
+    error = Color(0xFFFFB4AB),
+    errorContainer = Color(0xFF8C1D18),
+    onErrorContainer = Color(0xFFF9DEDC),
 )
 
 private val VylTypography = Typography(
-    displaySmall = TextStyle(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold),
-    headlineMedium = TextStyle(fontSize = 27.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold),
-    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 23.sp),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
-    labelLarge = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-    labelMedium = TextStyle(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
+    displaySmall = TextStyle(
+        fontFamily = InterFamily, fontSize = 32.sp, lineHeight = 38.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = InterFamily, fontSize = 26.sp, lineHeight = 32.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = InterFamily, fontSize = 21.sp, lineHeight = 27.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = InterFamily, fontSize = 19.sp, lineHeight = 25.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = InterFamily, fontSize = 16.sp, lineHeight = 22.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    bodyLarge = TextStyle(fontFamily = InterFamily, fontSize = 16.sp, lineHeight = 23.sp),
+    bodyMedium = TextStyle(fontFamily = InterFamily, fontSize = 14.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontFamily = InterFamily, fontSize = 12.sp, lineHeight = 16.sp),
+    labelLarge = TextStyle(
+        fontFamily = InterFamily, fontSize = 15.sp, lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = InterFamily, fontSize = 12.sp, lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = InterFamily, fontSize = 11.sp, lineHeight = 14.sp,
+        fontWeight = FontWeight.Medium,
+    ),
 )
 
 private val VylShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp),
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(24.dp),
 )
 
 @Composable
-fun VylTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun VylTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit,
+) {
     MaterialTheme(
         colorScheme = if (darkTheme) DarkScheme else LightScheme,
         typography = VylTypography,

@@ -14,6 +14,8 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.core.content.ContextCompat
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
@@ -38,10 +40,12 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.KeyPair
 import java.util.Locale
 import java.util.PriorityQueue
 import java.util.UUID
@@ -52,11 +56,13 @@ import kotlin.math.max
 /**
  * Offline engine.
  *
- * Discovery: UDP broadcast on the local network (no internet, no account).
- * Chat + call signalling: persistent TCP connection per peer.
- * Voice: 16 kHz mono PCM16 over UDP with sequence numbers and a small jitter buffer.
+ * Discovery: UDP broadcast on every local interface (no internet, no account).
+ * Chat + call signalling: persistent TCP connection per peer, AES-GCM sealed
+ * after an ECDH hello handshake.
+ * Voice: 16 kHz mono PCM16 over UDP with sequence numbers, a jitter buffer and
+ * direction-specific encryption keys.
  *
- * Everything runs while the app is open; there is deliberately no server and no tracking.
+ * Everything runs while the app is open; there is deliberately no server.
  */
 class VylEngine(context: Context) {
 
@@ -71,10 +77,22 @@ class VylEngine(context: Context) {
     var displayName: String = prefs.getString("display_name", "").orEmpty()
         private set
 
+    private val identity: KeyPair = loadIdentity()
+    val identityPublicKey: String = SecureChannel.encodePublicKey(identity.public)
+
+    private val _phoneNumber = MutableStateFlow(prefs.getString("phone_number", "").orEmpty())
+    val phoneNumber: StateFlow<String> = _phoneNumber.asStateFlow()
+
+    private val phoneSalt: String = prefs.getString("phone_salt", null)
+        ?: PhoneNumbers.newSalt().also { prefs.edit().putString("phone_salt", it).apply() }
+
     private val _peers = MutableStateFlow<Map<String, Peer>>(
         store.loadPeers().associateBy { it.id }
     )
     val peers: StateFlow<Map<String, Peer>> = _peers.asStateFlow()
+
+    private val _contacts = MutableStateFlow(store.loadContacts())
+    val contacts: StateFlow<List<Contact>> = _contacts.asStateFlow()
 
     private val _messages = MutableStateFlow(store.loadMessages())
     val messages: StateFlow<Map<String, List<ChatMessage>>> = _messages.asStateFlow()
@@ -101,6 +119,13 @@ class VylEngine(context: Context) {
 
     private var multicastLock: WifiManager.MulticastLock? = null
 
+    // Per-peer session material, derived during the hello handshake.
+    private val voiceTxKeys = ConcurrentHashMap<String, ByteArray>()
+    private val voiceRxKeys = ConcurrentHashMap<String, ByteArray>()
+    private val hashCache = ConcurrentHashMap<String, String>()
+    private val lastMatchAt = ConcurrentHashMap<String, Long>()
+    private var warnedPlaintext = false
+
     // Voice state
     private var captureJob: Job? = null
     private var playJob: Job? = null
@@ -112,11 +137,17 @@ class VylEngine(context: Context) {
     private val jitterLock = Object()
     private val jitterQueue = PriorityQueue<AudioFrame>(compareBy { it.seq })
 
+    private var vibrator: Vibrator? = null
+    private var callTimerJob: Job? = null
+
     private class Conn(
         val socket: Socket,
         val reader: BufferedReader,
         val writer: BufferedWriter,
         @Volatile var deviceId: String = "",
+        @Volatile var chatKey: ByteArray? = null,
+        val ready: CompletableDeferred<Unit> = CompletableDeferred(),
+        @Volatile var helloDone: Boolean = false,
     )
 
     private data class AudioFrame(val seq: Long, val data: ByteArray)
@@ -130,6 +161,13 @@ class VylEngine(context: Context) {
     fun saveDisplayName(name: String) {
         displayName = name.trim().ifBlank { defaultDeviceName() }
         prefs.edit().putString("display_name", displayName).apply()
+    }
+
+    fun savePhoneNumber(raw: String) {
+        val digits = PhoneNumbers.digits(raw)
+        _phoneNumber.value = digits
+        prefs.edit().putString("phone_number", digits).apply()
+        scanNow()
     }
 
     val hasChosenName: Boolean get() = prefs.getString("display_name", null) != null
@@ -153,6 +191,7 @@ class VylEngine(context: Context) {
         started.set(false)
         _scanning.value = false
         stopVoice()
+        stopRinging()
         connections.values.forEach { runCatching { it.socket.close() } }
         connections.clear()
         runCatching { multicastLock?.release() }
@@ -183,6 +222,50 @@ class VylEngine(context: Context) {
         }
     }
 
+    // ------------------------------------------------------------- identity
+
+    private fun loadIdentity(): KeyPair {
+        val priv = prefs.getString("identity_private", null)
+        val pub = prefs.getString("identity_public", null)
+        if (priv != null && pub != null) {
+            try {
+                val privateKey = java.security.KeyFactory.getInstance("EC").generatePrivate(
+                    java.security.spec.PKCS8EncodedKeySpec(java.util.Base64.getDecoder().decode(priv))
+                )
+                val publicKey = SecureChannel.decodePublicKey(pub)
+                return KeyPair(publicKey, privateKey)
+            } catch (_: Exception) {
+                // Fall through and generate a fresh identity.
+            }
+        }
+        val pair = SecureChannel.newKeyPair()
+        prefs.edit()
+            .putString("identity_private", java.util.Base64.getEncoder().encodeToString(pair.private.encoded))
+            .putString("identity_public", SecureChannel.encodePublicKey(pair.public))
+            .apply()
+        return pair
+    }
+
+    /**
+     * Trust on first use: the first key seen for a device is pinned. A later
+     * mismatch means either a reinstall or an impersonation, so refuse it.
+     */
+    private fun verifyPeerKey(peerId: String, key: String): Boolean {
+        val stored = prefs.getString("peer_key_$peerId", null)
+        if (stored == null) {
+            prefs.edit().putString("peer_key_$peerId", key).apply()
+            return true
+        }
+        return stored == key
+    }
+
+    fun resetTrustedDevices() {
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("peer_key_") }.forEach { editor.remove(it) }
+        editor.apply()
+        _events.tryEmit("Trusted devices cleared")
+    }
+
     // -------------------------------------------------------------- discovery
 
     private fun acquireMulticastLock() {
@@ -203,13 +286,32 @@ class VylEngine(context: Context) {
     }
 
     private fun sendDiscoveryBurst(times: Int) {
-        val packet = WireMessage.discoveryPacket(deviceId, displayName, VylPorts.TCP, VylPorts.VOICE)
+        val dataPacket = WireMessage.discoveryPacket(deviceId, displayName, VylPorts.TCP, VylPorts.VOICE)
             .toByteArray(Charsets.UTF_8)
+        val number = _phoneNumber.value
+        val phonePacket = if (number.isNotBlank()) {
+            WireMessage.phonePacket(
+                deviceId = deviceId,
+                salt = phoneSalt,
+                fullHash = PhoneNumbers.fullHash(phoneSalt, number),
+                shortHash = PhoneNumbers.shortHash(phoneSalt, number),
+            ).toByteArray(Charsets.UTF_8)
+        } else {
+            null
+        }
+        val targets = broadcastAddresses()
+        if (targets.isEmpty()) return
         val socket = DatagramSocket().apply { broadcast = true }
         try {
-            val target = InetAddress.getByName(broadcastAddress())
             repeat(times) {
-                socket.send(DatagramPacket(packet, packet.size, target, VylPorts.DISCOVERY))
+                targets.forEach { target ->
+                    runCatching {
+                        socket.send(DatagramPacket(dataPacket, dataPacket.size, target, VylPorts.DISCOVERY))
+                        if (phonePacket != null) {
+                            socket.send(DatagramPacket(phonePacket, phonePacket.size, target, VylPorts.DISCOVERY))
+                        }
+                    }
+                }
                 Thread.sleep(120)
             }
         } finally {
@@ -217,23 +319,48 @@ class VylEngine(context: Context) {
         }
     }
 
-    private fun broadcastAddress(): String {
+    /**
+     * Every IPv4 broadcast address on the device: Wi-Fi, hotspot, Wi-Fi Direct
+     * (p2p0) and Ethernet. The old code only asked Wi-Fi dhcpInfo, which is
+     * wrong or zero when there is no router, so a Wi-Fi Direct-only link could
+     * never discover the other phone.
+     */
+    private fun broadcastAddresses(): List<InetAddress> {
+        val out = mutableListOf<InetAddress>()
         try {
-            val wm = appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            @Suppress("DEPRECATION")
-            val dhcp = wm.dhcpInfo ?: return "255.255.255.255"
-            val ip = dhcp.ipAddress
-            val mask = dhcp.netmask
-            if (ip == 0 || mask == 0) return "255.255.255.255"
-            val broadcast = ip or mask.inv()
-            return String.format(
-                Locale.US, "%d.%d.%d.%d",
-                broadcast and 0xFF, (broadcast shr 8) and 0xFF,
-                (broadcast shr 16) and 0xFF, (broadcast shr 24) and 0xFF,
-            )
-        } catch (_: Exception) {
-            return "255.255.255.255"
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().forEach { nif ->
+                try {
+                    if (!nif.isUp || nif.isLoopback) return@forEach
+                    for (ia in nif.interfaceAddresses) {
+                        val broadcast = ia.broadcast ?: continue
+                        if (ia.address.address.size == 4) out += broadcast
+                    }
+                } catch (_: Exception) { /* interface went away */ }
+            }
+        } catch (_: Exception) { /* no interfaces readable */ }
+        if (out.isEmpty()) {
+            try {
+                val wm = appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                val dhcp = wm.dhcpInfo
+                if (dhcp != null && dhcp.ipAddress != 0 && dhcp.netmask != 0) {
+                    val ip = dhcp.ipAddress
+                    val mask = dhcp.netmask
+                    val broadcast = ip or mask.inv()
+                    out += InetAddress.getByName(
+                        String.format(
+                            Locale.US, "%d.%d.%d.%d",
+                            broadcast and 0xFF, (broadcast shr 8) and 0xFF,
+                            (broadcast shr 16) and 0xFF, (broadcast shr 24) and 0xFF,
+                        )
+                    )
+                }
+            } catch (_: Exception) { }
         }
+        if (out.isEmpty()) {
+            runCatching { out += InetAddress.getByName("255.255.255.255") }
+        }
+        return out.distinct()
     }
 
     private fun discoveryReceiverLoop() {
@@ -248,25 +375,70 @@ class VylEngine(context: Context) {
                 val packet = DatagramPacket(buf, buf.size)
                 socket.receive(packet)
                 val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                val advert = WireMessage.parseDiscovery(text) ?: continue
-                if (advert.deviceId == deviceId) continue
                 val ip = packet.address.hostAddress ?: continue
-                upsertPeer(
-                    Peer(
-                        id = advert.deviceId,
-                        name = advert.name,
-                        ip = ip,
-                        voicePort = advert.voicePort,
-                        lastSeenAt = System.currentTimeMillis(),
-                        transport = if (wifiDirectActive) "wifidirect" else "lan",
-                        connected = connections.containsKey(advert.deviceId),
+
+                WireMessage.parseDiscovery(text)?.let { advert ->
+                    if (advert.deviceId == deviceId) return@let
+                    upsertPeer(
+                        Peer(
+                            id = advert.deviceId,
+                            name = advert.name,
+                            ip = ip,
+                            voicePort = advert.voicePort,
+                            lastSeenAt = System.currentTimeMillis(),
+                            transport = if (wifiDirectActive) "wifidirect" else "lan",
+                            connected = connections.containsKey(advert.deviceId),
+                        )
                     )
-                )
+                }
+
+                WireMessage.parsePhone(text)?.let { advert ->
+                    if (advert.deviceId != deviceId) {
+                        scope.launch(Dispatchers.Default) { matchPhoneAdvert(advert) }
+                    }
+                }
             } catch (e: Exception) {
                 if (started.get()) Thread.sleep(200) else break
             }
         }
         socket.close()
+    }
+
+    /**
+     * Compares the advertised number hashes with every known contact number.
+     * We only ever learn "device X belongs to contact Y"; the number stays local.
+     */
+    private fun matchPhoneAdvert(advert: PhoneAdvert) {
+        // Every advert arrives every 2 s; hashing a whole address book is
+        // expensive, so one attempt per device per 10 s is plenty.
+        val now = System.currentTimeMillis()
+        val last = lastMatchAt[advert.deviceId] ?: 0L
+        if (now - last < 10_000) return
+        lastMatchAt[advert.deviceId] = now
+        val contacts = _contacts.value
+        if (contacts.isEmpty()) return
+        var changed = false
+        contacts.forEach { contact ->
+            if (contact.deviceId == advert.deviceId) return@forEach
+            val full = cachedHash(advert.salt, contact.number, short = false)
+            val short = cachedHash(advert.salt, contact.number, short = true)
+            val matches = (full.isNotEmpty() && full == advert.fullHash) ||
+                (short.isNotEmpty() && short == advert.shortHash)
+            if (matches) {
+                store.setContactDevice(contact.number, advert.deviceId)
+                changed = true
+            }
+        }
+        if (changed) refreshContacts()
+    }
+
+    private fun cachedHash(salt: String, number: String, short: Boolean): String {
+        val key = "$salt|$number|$short"
+        return hashCache.getOrPut(key) {
+            if (short) PhoneNumbers.shortHash(salt, number) else PhoneNumbers.fullHash(salt, number)
+        }.also {
+            if (hashCache.size > 4_000) hashCache.clear()
+        }
     }
 
     private fun pruneLoop() {
@@ -286,10 +458,52 @@ class VylEngine(context: Context) {
         store.upsertPeer(peer)
     }
 
+    // --------------------------------------------------------------- contacts
+
+    fun refreshContacts() {
+        _contacts.value = store.loadContacts()
+    }
+
+    /** Called by the UI after READ_CONTACTS is granted. */
+    fun syncDeviceContacts(entries: List<Pair<String, String>>) {
+        scope.launch {
+            entries.forEach { (name, rawNumber) ->
+                val digits = PhoneNumbers.digits(rawNumber)
+                if (digits.length >= 7 && name.isNotBlank()) {
+                    store.upsertDeviceContact(digits, name.trim())
+                }
+            }
+            val known = entries.mapNotNull { PhoneNumbers.digits(it.second).takeIf { d -> d.length >= 7 } }.toSet()
+            store.loadContacts()
+                .filter { it.source == "device" && it.number !in known }
+                .forEach { store.deleteContact(it.number) }
+            refreshContacts()
+        }
+    }
+
+    fun addContact(name: String, rawNumber: String): Boolean {
+        val digits = PhoneNumbers.digits(rawNumber)
+        if (digits.length < 5) return false
+        val label = name.trim().ifBlank { digits }
+        store.upsertContact(Contact(digits, label, null, "manual"))
+        refreshContacts()
+        scanNow()
+        return true
+    }
+
+    fun deleteContact(number: String) {
+        store.deleteContact(number)
+        refreshContacts()
+    }
+
     // ------------------------------------------------------------------- TCP
 
     private fun hello() = WireMessage(
-        type = "hello", from = deviceId, name = displayName, ts = System.currentTimeMillis(),
+        type = "hello",
+        from = deviceId,
+        name = displayName,
+        ts = System.currentTimeMillis(),
+        key = identityPublicKey,
     )
 
     private fun newConn(socket: Socket): Conn = Conn(
@@ -304,6 +518,8 @@ class VylEngine(context: Context) {
             try {
                 val socket = server.accept()
                 val conn = newConn(socket)
+                // Both sides greet immediately; no reply logic, no hello loop.
+                runCatching { sendLine(conn, hello()) }
                 launchReader(conn)
             } catch (e: Exception) {
                 if (started.get()) Thread.sleep(200) else break
@@ -321,7 +537,15 @@ class VylEngine(context: Context) {
         try {
             while (started.get() && !conn.socket.isClosed) {
                 val line = conn.reader.readLine() ?: break
-                val msg = WireMessage.fromJson(line) ?: continue
+                val plain = if (line.startsWith(SecureChannel.SEALED_PREFIX)) {
+                    val key = conn.chatKey ?: continue
+                    val opened = SecureChannel.open(key, line.removePrefix(SecureChannel.SEALED_PREFIX))
+                        ?: continue
+                    String(opened, Charsets.UTF_8)
+                } else {
+                    line
+                }
+                val msg = WireMessage.fromJson(plain) ?: continue
                 handleWire(msg, conn, remoteIp)
             }
         } catch (_: Exception) { /* peer went away */ } finally {
@@ -333,19 +557,32 @@ class VylEngine(context: Context) {
                     }
                 }
                 val active = _callState.value
-                if (active is CallState.Active && active.peerId == id) {
+                val callPeer = when (active) {
+                    is CallState.Incoming -> active.peerId
+                    is CallState.Outgoing -> active.peerId
+                    is CallState.Active -> active.peerId
+                    CallState.Idle -> null
+                }
+                if (callPeer == id) {
                     stopVoice()
+                    stopRinging()
                     _callState.value = CallState.Idle
                     scope.launch { _events.emit("Call ended") }
                 }
             }
             runCatching { conn.socket.close() }
+            conn.ready.complete(Unit)
         }
     }
 
     private fun sendLine(conn: Conn, msg: WireMessage) {
         synchronized(conn) {
-            conn.writer.write(msg.toJson())
+            val json = msg.toJson()
+            val line = conn.chatKey?.let { key ->
+                SecureChannel.SEALED_PREFIX +
+                    SecureChannel.seal(key, json.toByteArray(Charsets.UTF_8))
+            } ?: json
+            conn.writer.write(line)
             conn.writer.newLine()
             conn.writer.flush()
         }
@@ -354,6 +591,7 @@ class VylEngine(context: Context) {
     private suspend fun ensureConn(peer: Peer): Conn {
         connections[peer.id]?.takeIf { !it.socket.isClosed }?.let { return it }
         return withContext(Dispatchers.IO) {
+            connections[peer.id]?.takeIf { !it.socket.isClosed }?.let { return@withContext it }
             val socket = Socket()
             socket.connect(InetSocketAddress(peer.ip, VylPorts.TCP), 5_000)
             val conn = newConn(socket)
@@ -361,6 +599,15 @@ class VylEngine(context: Context) {
             connections[peer.id] = conn
             launchReader(conn)
             sendLine(conn, hello())
+            // Wait for the peer's hello so the session key exists before the
+            // first real message. Old Vyl builds never answer: fall back to
+            // plaintext instead of failing the send.
+            val handshaken = withTimeoutOrNull(2_000) { conn.ready.await() } != null &&
+                conn.chatKey != null
+            if (!handshaken && !warnedPlaintext) {
+                warnedPlaintext = true
+                _events.emit("This person is on an older Vyl: messages are not encrypted")
+            }
             upsertPeer(peer.copy(connected = true, lastSeenAt = System.currentTimeMillis()))
             conn
         }
@@ -370,8 +617,28 @@ class VylEngine(context: Context) {
         when (msg.type) {
             "hello" -> {
                 if (msg.from.isBlank() || msg.from == deviceId) return
+                if (conn.helloDone && conn.deviceId == msg.from) return
+                if (msg.key.isNotEmpty() && !verifyPeerKey(msg.from, msg.key)) {
+                    _events.tryEmit("Blocked ${msg.name.ifBlank { "a device" }}: its security key changed")
+                    runCatching { conn.socket.close() }
+                    return
+                }
                 conn.deviceId = msg.from
+                conn.helloDone = true
+                if (msg.key.isNotEmpty()) {
+                    try {
+                        val peerPublic = SecureChannel.decodePublicKey(msg.key)
+                        val secret = SecureChannel.sharedSecret(identity.private, peerPublic)
+                        val pair = listOf(deviceId, msg.from).sorted().joinToString("|")
+                        conn.chatKey = SecureChannel.deriveKey(secret, "vyl-chat-v1|$pair")
+                        voiceTxKeys[msg.from] = SecureChannel.deriveKey(secret, "vyl-voice-v1|$deviceId>${msg.from}")
+                        voiceRxKeys[msg.from] = SecureChannel.deriveKey(secret, "vyl-voice-v1|${msg.from}>$deviceId")
+                    } catch (_: Exception) {
+                        // Keep the connection usable in plaintext rather than crashing.
+                    }
+                }
                 connections[msg.from] = conn
+                conn.ready.complete(Unit)
                 val existing = _peers.value[msg.from]
                 upsertPeer(
                     Peer(
@@ -414,6 +681,7 @@ class VylEngine(context: Context) {
             "call_accept" -> {
                 val state = _callState.value
                 if (state is CallState.Outgoing && state.callId == msg.callId) {
+                    stopRinging()
                     _callState.value = CallState.Active(state.peerId, state.peerName, state.callId, System.currentTimeMillis())
                     _peers.value[state.peerId]?.let { startVoice(it) }
                 }
@@ -422,6 +690,7 @@ class VylEngine(context: Context) {
             "call_reject" -> {
                 val state = _callState.value
                 if (state is CallState.Outgoing && state.callId == msg.callId) {
+                    stopRinging()
                     _callState.value = CallState.Idle
                     scope.launch { _events.emit("Call declined") }
                 }
@@ -437,6 +706,7 @@ class VylEngine(context: Context) {
                 }
                 if (peerId == msg.from || state is CallState.Active) {
                     stopVoice()
+                    stopRinging()
                     _callState.value = CallState.Idle
                     scope.launch { _events.emit("Call ended") }
                 }
@@ -506,6 +776,7 @@ class VylEngine(context: Context) {
         if (_callState.value != CallState.Idle) return
         val callId = UUID.randomUUID().toString()
         _callState.value = CallState.Outgoing(peer.id, peer.name, callId)
+        startCallTimeout(callId, incoming = false)
         scope.launch {
             try {
                 val conn = ensureConn(peer)
@@ -514,6 +785,7 @@ class VylEngine(context: Context) {
                     WireMessage(type = "call_invite", callId = callId, from = deviceId, name = displayName),
                 )
             } catch (_: Exception) {
+                stopRinging()
                 _callState.value = CallState.Idle
                 _events.emit("Could not reach ${peer.name}")
             }
@@ -522,6 +794,7 @@ class VylEngine(context: Context) {
 
     fun acceptCall() {
         val state = _callState.value as? CallState.Incoming ?: return
+        stopRinging()
         _callState.value = CallState.Active(state.peerId, state.peerName, state.callId, System.currentTimeMillis())
         _peers.value[state.peerId]?.let { peer ->
             scope.launch {
@@ -537,6 +810,7 @@ class VylEngine(context: Context) {
 
     fun declineCall() {
         val state = _callState.value as? CallState.Incoming ?: return
+        stopRinging()
         _callState.value = CallState.Idle
         connections[state.peerId]?.let { conn ->
             runCatching { sendLine(conn, WireMessage(type = "call_reject", callId = state.callId, from = deviceId)) }
@@ -555,6 +829,7 @@ class VylEngine(context: Context) {
             runCatching { sendLine(conn, WireMessage(type = "call_end", callId = callId, from = deviceId)) }
         }
         stopVoice()
+        stopRinging()
         _callState.value = CallState.Idle
     }
 
@@ -577,20 +852,53 @@ class VylEngine(context: Context) {
         val peer = _peers.value[peerId]
         _callState.value = CallState.Incoming(peerId, msg.name.ifBlank { peer?.name ?: "Vyl user" }, msg.callId)
         vibrateForCall()
+        startCallTimeout(msg.callId, incoming = true)
+    }
+
+    /** Stops a call that is never answered so it cannot ring (or vibrate) forever. */
+    private fun startCallTimeout(callId: String, incoming: Boolean) {
+        callTimerJob?.cancel()
+        callTimerJob = scope.launch {
+            delay(if (incoming) 45_000 else 60_000)
+            val state = _callState.value
+            val stillSame = when (state) {
+                is CallState.Incoming -> incoming && state.callId == callId
+                is CallState.Outgoing -> !incoming && state.callId == callId
+                else -> false
+            }
+            if (stillSame) {
+                if (incoming) {
+                    declineCall()
+                } else {
+                    endCall()
+                    _events.emit("Call ended")
+                }
+            }
+        }
     }
 
     private fun vibrateForCall() {
+        stopRinging()
         try {
-            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val v: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
             } else {
                 @Suppress("DEPRECATION")
                 appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
-            vibrator?.vibrate(
-                VibrationEffect.createWaveform(longArrayOf(0, 350, 250, 350), 0)
-            )
+            if (v != null && v.hasVibrator()) {
+                vibrator = v
+                v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 350, 250, 350), 0))
+            }
         } catch (_: Exception) { }
+    }
+
+    /** Cancels the repeating incoming-call vibration. Must run on every call exit path. */
+    private fun stopRinging() {
+        runCatching { vibrator?.cancel() }
+        vibrator = null
+        callTimerJob?.cancel()
+        callTimerJob = null
     }
 
     // ------------------------------------------------------------------ voice
@@ -665,6 +973,9 @@ class VylEngine(context: Context) {
         track = playback
         playback?.play()
 
+        val txKey = voiceTxKeys[peer.id]
+        val rxKey = voiceRxKeys[peer.id]
+
         val tx = DatagramSocket()
         txSocket = tx
         val rx = DatagramSocket(null).apply {
@@ -674,18 +985,21 @@ class VylEngine(context: Context) {
         rxSocket = rx
         synchronized(jitterLock) { jitterQueue.clear() }
 
-        // Receive -> jitter buffer
+        // Receive -> decrypt -> jitter buffer
         receiveJob = scope.launch {
-            val buf = ByteArray(12 + frameSamples * 2)
+            val buf = ByteArray(8 + frameSamples * 2 + 32)
             while (isActive) {
                 try {
                     val packet = DatagramPacket(buf, buf.size)
                     rx.receive(packet)
-                    if (packet.length <= 12) continue
-                    val header = ByteBuffer.wrap(packet.data, packet.offset, 12).order(ByteOrder.BIG_ENDIAN)
+                    if (packet.length <= 8) continue
+                    val header = ByteBuffer.wrap(packet.data, packet.offset, 8).order(ByteOrder.BIG_ENDIAN)
                     val seq = header.long
-                    val data = packet.data.copyOfRange(packet.offset + 12, packet.offset + packet.length)
-                    synchronized(jitterLock) { jitterQueue.add(AudioFrame(seq, data)) }
+                    val sealed = packet.data.copyOfRange(packet.offset + 8, packet.offset + packet.length)
+                    val data = if (rxKey != null) SecureChannel.openFrame(rxKey, seq, sealed) else sealed
+                    if (data != null) {
+                        synchronized(jitterLock) { jitterQueue.add(AudioFrame(seq, data)) }
+                    }
                 } catch (_: Exception) {
                     if (!isActive) break
                 }
@@ -716,7 +1030,7 @@ class VylEngine(context: Context) {
             }
         }
 
-        // Capture -> peer
+        // Capture -> encrypt -> peer
         captureJob = scope.launch(Dispatchers.Default) {
             val shorts = ShortArray(frameSamples)
             val bytes = ByteArray(frameSamples * 2)
@@ -729,10 +1043,12 @@ class VylEngine(context: Context) {
                 if (_muted.value) continue
                 val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                 for (i in 0 until read) buffer.putShort(i * 2, shorts[i])
-                val packetBytes = ByteArray(12 + read * 2)
+                val pcm = bytes.copyOf(read * 2)
+                val payload = if (txKey != null) SecureChannel.sealFrame(txKey, seq, pcm) else pcm
+                val packetBytes = ByteArray(8 + payload.size)
                 ByteBuffer.wrap(packetBytes).order(ByteOrder.BIG_ENDIAN).apply {
                     putLong(seq++)
-                    put(bytes, 0, read * 2)
+                    put(payload)
                 }
                 try {
                     tx.send(DatagramPacket(packetBytes, packetBytes.size, destination, peer.voicePort))

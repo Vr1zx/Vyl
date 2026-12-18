@@ -14,30 +14,33 @@ that local link.
 1. Download the latest APK from
    [GitHub Releases](https://github.com/Vr1zx/Vyl/releases/latest).
 2. Allow "install unknown apps" for your browser when Android asks.
-3. Open Vyl, pick a display name, and grant the permissions it asks for
-   (microphone for calls, nearby devices to find people, notifications).
+3. Open Vyl, enter your name and (optionally) your phone number, and grant
+   the permissions it asks for (microphone for calls, nearby devices to find
+   people, notifications).
 
 That's it. There is no sign-up and nothing to connect to.
 
-## Using Vyl with another person
+## Starting a chat
 
-Both phones run Vyl with the app open.
+Both phones run Vyl with the app open, on the same Wi-Fi (internet not needed).
 
-- **Same Wi-Fi (no internet needed):** phones discover each other
-  automatically within a couple of seconds. Tap a name to chat, tap the
-  phone button to call.
-- **No Wi-Fi at all:** in the **No Wi-Fi router?** card on the home screen,
-  tap **Scan**, then tap **Connect** on the other person's device. They tap
-  **Connect** on yours. You are now linked directly (roughly 10–100 m).
+- **People you know:** Vyl compares a salted hash of your number with the
+  numbers in the other phone's contacts. If you are in each other's contacts,
+  you appear in each other's People list as "On Vyl nearby" and you can chat
+  or call.
+- **New person:** tap **New chat → Add by phone number**, enter their name
+  and number. They do the same with yours.
+- **No Wi-Fi router at all:** open **New chat → Direct connection**, scan,
+  and tap **Connect** on the other device. Wi-Fi Direct links the phones
+  directly (roughly 10–100 m).
 
 Messages that can't be delivered yet stay queued on your phone and send
-automatically when the other phone appears. Calls need a live connection:
-either the shared Wi-Fi or a Wi-Fi Direct link.
+automatically when the other phone appears. Calls need a live connection.
 
 ### Honest limits
 
-- Local range is physical: Wi-Fi Direct links reach tens of metres,
-  Bluetooth-class links less. A mesh/relay mode is not included yet.
+- Local range is physical: Wi-Fi Direct links reach tens of metres. A
+  mesh/relay mode is not included yet.
 - Calls and messages **between countries** cannot work with no
   infrastructure at all — that needs the internet, the cellular network, or
   a satellite link. Vyl's offline modes are for people who are near each
@@ -61,23 +64,34 @@ There is no Vyl server, no account, no analytics, and no tracking. Chats
 and call audio stay between the two phones; message history is stored only
 on each device.
 
-Be aware: in this build the local link is **not encrypted**. Treat it like
-an ordinary phone call on a trusted network — fine at home or on your own
-hotspot, not something to use for secrets on a public Wi-Fi. End-to-end
-encryption (per-contact keys) is the top roadmap item.
+- **Transport encryption:** each device has a P-256 identity key. Peers
+  perform ECDH + HKDF and every chat, signalling and voice payload after the
+  handshake is AES-256-GCM sealed. Keys are pinned on first use, and a
+  changed key blocks the device with a warning.
+- **No cleartext, no backups:** `usesCleartextTraffic=false`, app backups
+  disabled, and release builds are R8-obfuscated and shrunk.
+- **At rest:** the local SQLite history is not separately encrypted; it is
+  protected by Android's app sandbox. Use the device lock screen for
+  defence in depth.
+
+The phone number is never sent over the network. Devices advertise only a
+salted PBKDF2 hash, which contacts compare locally.
 
 ## Features
 
-- Offline discovery (UDP broadcast) and Wi-Fi Direct fallback
+- Offline discovery (UDP broadcast on every interface) and Wi-Fi Direct fallback
+- People list from your contacts, adding by phone number, no nearby-device scanner
 - Chat with delivery states (sending / sent / delivered / will-retry) and
   automatic resend when a peer reappears
 - Voice calls: 16 kHz audio over UDP with a jitter buffer, mute, speaker,
-  incoming-call screen with vibration
-- Unread counts, search by name, local history (SQLite)
+  incoming-call screen with ring timeout
+- Encrypted local transport with pinned peer keys
+- Unread counts, search, local history (SQLite)
 - 10 languages following your system language: English, Español, Français,
   Deutsch, Português, العربية, हिन्दी, 日本語, 简体中文, Русский
   (automatic RTL layout for Arabic)
-- Dark/light theme, animated radar discovery, call rings and voice bars
+- System/light/dark theme, edge-to-edge layout that scales from small phones
+  to tablets
 - In-app updates from GitHub Releases
 
 ## Build it yourself
@@ -88,12 +102,20 @@ Requirements: JDK 17 and the Android SDK (platform 34, build-tools 34).
 git clone https://github.com/Vr1zx/Vyl.git
 cd Vyl
 ./gradlew assembleDebug     # app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest # protocol + updater unit tests
+./gradlew testDebugUnitTest # protocol, crypto, phone-matching and updater tests
+```
+
+Release builds enable R8 code shrinking and obfuscation:
+
+```bash
+./gradlew assembleRelease   # app/build/outputs/apk/release/app-release.apk
 ```
 
 Icons: `python scripts/generate_icons.py` regenerates the PNG launcher and
 store icons (the in-app launcher icon is the adaptive vector in
 `app/src/main/res/drawable/ic_launcher_*.xml`).
+
+Fonts: Inter (SIL Open Font License), see `assets/OFL-Inter.txt`.
 
 ## Cutting a release (what the in-app updater picks up)
 
@@ -115,18 +137,23 @@ update from **Settings → Check for updates**.
 ```
 Phone A                                    Phone B
   │  UDP broadcast "VYL1|D|…"  every 2 s      │
-  │ ─────────────────────────────────────────▶│  discovery (same Wi-Fi)
-  │  TCP 47475: hello / msg / ack / call …   │
+  │  UDP broadcast "VYL1|P|hash…"             │  contact matching
+  │ ─────────────────────────────────────────▶│
+  │  TCP 47475: hello(key) / sealed msg …    │
   │ ◀────────────────────────────────────────▶│  persistent connection
-  │  UDP 47476: 16 kHz PCM16 voice frames    │
+  │  UDP 47476: sealed 16 kHz voice frames   │
   │ ◀────────────────────────────────────────▶│  jitter buffer playback
 ```
 
-- Discovery: UDP broadcast on port 47474 (device id, name, ports).
-- Chat & call signalling: persistent TCP connection on port 47475,
-  one JSON message per line, ACKs drive the delivered ticks.
-- Voice: AudioRecord (VOICE_COMMUNICATION) → 20 ms UDP frames with
-  sequence numbers → jitter buffer → AudioTrack. Mute/speaker supported.
+- Discovery: UDP broadcast on port 47474 (device id, name, ports) sent to
+  every IPv4 interface broadcast address; a second packet carries the salted
+  number hash.
+- Chat & call signalling: persistent TCP connection on port 47475, one
+  JSON message per line, AES-GCM sealed after the key exchange. ACKs drive
+  the delivered ticks.
+- Voice: AudioRecord (VOICE_COMMUNICATION) → 20 ms frames with sequence
+  numbers, encrypted with a direction-specific key → jitter buffer →
+  AudioTrack. Mute/speaker supported.
 - Without a router: Wi-Fi Direct forms the group; the non-owner connects
   to the group owner's TCP port and the same protocol takes over.
 
@@ -134,13 +161,17 @@ Phone A                                    Phone B
 
 ```
 app/src/main/java/com/vyl/app/
-  MainActivity.kt        screens: onboarding, nearby, chat, settings, updater UI
-  core/VylEngine.kt      discovery, chat transport, call signalling, voice
+  MainActivity.kt        app root: navigation, permissions, contact sync
+  core/VylEngine.kt      discovery, encrypted chat transport, calls, voice, vibration
+  core/SecureChannel.kt  ECDH + HKDF + AES-GCM (chat lines and voice frames)
+  core/PhoneNumbers.kt   number normalisation and salted hashing
+  core/DeviceContacts.kt address-book import
   core/WifiDirect.kt     Wi-Fi Direct grouping
-  core/Store.kt          on-device SQLite history
+  core/Store.kt          on-device SQLite history and contacts
   core/Protocol.kt       wire format (pure, unit-tested)
   update/UpdateChecker.kt GitHub Releases check + APK download/install
-  ui/                    theme, logo/avatar components, call overlay
+  ui/                    theme (Inter), components, call overlay
+  ui/screens/            onboarding, home, people, chat, settings
 app/src/main/res/values*/  strings in 10 languages
 .github/workflows/release.yml  tag → build → GitHub Release with APK
 ```
